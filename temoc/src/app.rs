@@ -1,15 +1,14 @@
+use crate::pages::{find_pages, Entry, Shard};
 use crate::processor::{
     execute_instructions, file_hooks, load_file_segments, print_fail_or_ok, Batch, Failures,
     Filter, Segment, Snooze, State,
 };
 use crate::servers::{ServerConfig, Servers};
 use crate::slim_server_connector::{build_slim_server_connector, SlimServer, SlimServerConnector};
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use slim_protocol::{SendInstructionsError, SlimConnection};
 use std::collections::HashSet;
-use std::fs::{metadata, read_dir};
 use std::io::{Read, Write};
-use std::num::ParseIntError;
 use std::path::{Path, PathBuf};
 
 type Connection = SlimConnection<Box<dyn Read>, Box<dyn Write>>;
@@ -61,6 +60,7 @@ pub struct Options {
     pub extension: String,
     pub filter: Filter,
     pub paths: Vec<PathBuf>,
+    pub shard: Option<Shard>,
 }
 
 pub struct App {
@@ -100,35 +100,43 @@ impl App {
     }
 
     pub fn run(mut self) -> Result<bool> {
-        let result = self.process_paths(self.options.paths.clone());
+        let result = self.process_pages();
         let closed = self.close_sessions(true);
         let fail = result?;
         closed?;
         Ok(fail)
     }
 
-    pub fn process_paths(&mut self, paths: Vec<PathBuf>) -> Result<bool> {
+    /// Runs the pages of the run, or the ones of its shard.
+    fn process_pages(&mut self) -> Result<bool> {
+        let options = &self.options;
+        let mut entries = find_pages(&options.paths, options.recursive, &options.extension);
+        for entry in &entries {
+            if let Entry::Unreadable { message, .. } = entry {
+                bail!("{message}");
+            }
+        }
+        if let Some(shard) = options.shard {
+            let (kept, share) = shard.select(entries);
+            entries = kept;
+            println!(
+                "Shard {shard}: {} of {} files",
+                share.files.unwrap_or_default(),
+                share.total_files.unwrap_or_default()
+            );
+        }
         let mut fail = false;
-        for path in paths {
-            fail |= self.process_path(path)?;
+        for entry in entries {
+            let Entry::Page { path, line } = entry else {
+                continue;
+            };
+            let mut filter = self.options.filter.clone();
+            if let Some(line) = line {
+                filter = filter.line(line);
+            }
+            fail |= self.process_file(&path, &filter)?;
         }
         Ok(fail)
-    }
-
-    pub fn process_path(&mut self, path: impl AsRef<Path>) -> Result<bool> {
-        let (path, line) = split_selector(path.as_ref());
-        let mut filter = self.options.filter.clone();
-        if let Some(line) = line {
-            filter = filter.line(line);
-        }
-        let metadata = metadata(&path)?;
-        if metadata.is_dir() && self.options.recursive {
-            return self.process_paths(get_list_of_files(&path)?);
-        }
-        if metadata.is_file() && has_extension(&path, &self.options.extension) {
-            return self.process_file(&path, &filter);
-        }
-        Ok(false)
     }
 
     fn process_file(&mut self, file: impl AsRef<Path>, filter: &Filter) -> Result<bool> {
@@ -255,38 +263,4 @@ impl App {
         }
         Ok(false)
     }
-}
-
-/// Splits `file.md:12` into the path and the selected line.
-pub fn split_selector(path: &Path) -> (PathBuf, Option<usize>) {
-    if let Ok(line) = get_line_from_path(path) {
-        if let Some(remaining) = path.to_string_lossy().strip_suffix(&format!(":{line}")) {
-            return (PathBuf::from(remaining), Some(line));
-        }
-    }
-    (path.to_path_buf(), None)
-}
-
-fn get_line_from_path(path: &Path) -> Result<usize, ParseIntError> {
-    let line = path
-        .display()
-        .to_string()
-        .chars()
-        .rev()
-        .take_while(|c| c.is_numeric())
-        .collect::<String>()
-        .chars()
-        .rev()
-        .collect::<String>();
-    line.parse::<usize>()
-}
-
-pub fn has_extension(path: &Path, extension: &str) -> bool {
-    path.to_string_lossy().to_lowercase().ends_with(extension)
-}
-
-pub fn get_list_of_files(dir: impl AsRef<Path>) -> Result<Vec<PathBuf>> {
-    Ok(read_dir(dir.as_ref())?
-        .map(|file| file.map(|file| file.path().clone()))
-        .collect::<Result<Vec<PathBuf>, std::io::Error>>()?)
 }

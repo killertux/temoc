@@ -1,6 +1,7 @@
-use crate::app::{get_list_of_files, App, Options};
+use crate::app::{App, Options};
 use crate::config::{config_bool, config_str};
 use crate::jsonl::JsonlOptions;
+use crate::pages::{get_list_of_files, Shard};
 use crate::processor::Filter;
 use crate::servers::{Overrides, Servers};
 use anyhow::{anyhow, bail, Result};
@@ -14,6 +15,7 @@ mod captured_server;
 mod config;
 mod events;
 mod jsonl;
+mod pages;
 mod port;
 mod processor;
 mod server_pool;
@@ -69,6 +71,9 @@ struct Args {
     /// Run only the tables of this server. Repeat it, or separate names with commas, to select several
     #[arg(long = "server", value_name = "NAME", value_delimiter = ',')]
     servers: Vec<String>,
+    /// Run one part of the files, as in `2/4` for the second of four. A file is whole in one shard
+    #[arg(long, value_name = "INDEX/COUNT")]
+    shard: Option<Shard>,
     /// List of files to test. Append `:LINE` to select a decision table or a row
     files: Vec<PathBuf>,
 }
@@ -76,7 +81,8 @@ struct Args {
 fn main() -> Result<()> {
     let args = Args::parse();
     if output_format(&args) == OutputFormat::Jsonl {
-        std::process::exit(jsonl::run(jsonl_options(args)));
+        let shard = args.shard;
+        std::process::exit(jsonl::run(shard, jsonl_options(args)));
     }
     run_text(args)
 }
@@ -101,6 +107,7 @@ struct Settings {
     extension: String,
     filter: Filter,
     files: Vec<PathBuf>,
+    shard: Option<Shard>,
 }
 
 fn jsonl_options(args: Args) -> Result<JsonlOptions> {
@@ -123,6 +130,7 @@ fn run_text(args: Args) -> Result<()> {
             extension: settings.extension,
             filter: settings.filter,
             paths: settings.files,
+            shard: settings.shard,
         },
         settings.servers,
     )
@@ -203,5 +211,6 @@ fn settings(mut args: Args) -> Result<Settings> {
         extension: args.extension.unwrap_or("md".to_string()).to_lowercase(),
         filter,
         files: args.files,
+        shard: args.shard,
     })
 }

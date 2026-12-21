@@ -62,6 +62,27 @@ Testing file temoc/examples/calculator_2.md...SNOOZED
 
 To run part of a file, add a line number to its path. The line of a `decisionTable` directive runs that table, and the line of a table row runs only that row, together with the table's `Make`, `beginTable` and `endTable`. A row run alone can't see symbols set by other rows.
 
+## Shards
+
+`--shard INDEX/COUNT` runs one part of the files, so that a large tree of pages can be split over several jobs. Every job gets the same arguments and its own index, from 1 to `COUNT`:
+
+```sh
+temoc -c Config.toml --shard 1/4
+temoc -c Config.toml --shard 2/4
+temoc -c Config.toml --shard 3/4
+temoc -c Config.toml --shard 4/4
+```
+
+- A file is whole in one shard, with its symbols, its [file hooks](#file-hooks) and every `file.md:LINE` selected in it.
+- The files are sorted by path and dealt in turn, so the shards differ by at most one file. The filters (`-f`, `--server`, `file.md:LINE`) don't change which shard a file is in.
+- The shards only agree when they get the same paths and find the same files. Text output starts with `Shard 2/4: 12 of 47 files`, and the `run_started` event has a `shard` field, so that the total can be compared.
+- A shard with no file passes. A path that can't be read fails every shard.
+- Each shard starts its own servers. With a [persistent server](#persistent-server), a page that needs what an earlier page left on the server may not find it, because that page can be in another shard.
+- A fixture that raises `ABORT_SLIM_SUITE`, or a server that is lost, only stops its own shard.
+- To run shards at the same time on one machine, use `port = 1`. That transport has no port to share. With TCP, give each shard its own range with `-p`, because two shards that pick the same port can reach each other's server.
+
+Whether sharded or not, the paths run in the order they are given, and the files of a directory run by name.
+
 ## Directives
 
 Temoc reads its instructions from link reference definitions, which render as nothing. Both `[//]: # (...)` and `[//]: # "..."` work.
@@ -218,7 +239,7 @@ With `--output jsonl`, or `output = "jsonl"` in the configuration file, Temoc pr
 
 | Event | Fields |
 | ----- | ------ |
-| `run_started` | `schema`, `temoc_version` |
+| `run_started` | `schema`, `temoc_version`, and with [`--shard`](#shards), `shard`: `index`, `count`, `files` (in this shard) and `total_files` |
 | `file_started` | `file`, `tables`: a list with `line` (of the directive), `server`, `class`, `columns`, `rows` (their lines), `snoozed_until` |
 | `table_started` | `file`, `line`, `server`. Not sent for a table that never runs. |
 | `row_started` | `file`, `table`, `line`, `server`. Not sent for a row that never runs. |
