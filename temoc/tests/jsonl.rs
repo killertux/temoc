@@ -1031,3 +1031,134 @@ fn text_output_reports_a_missing_file_hooks_fixture() {
     assert_eq!(1, stdout.matches("Expected").count(), "{stdout}");
     assert_eq!(Some(1), code);
 }
+
+/// Five pages that pass, written out of order, and the directory they are in.
+fn five_pages() -> (PathBuf, Vec<String>) {
+    let dir = workspace();
+    let mut files: Vec<String> = ["d.md", "b.md", "e.md", "a.md", "c.md"]
+        .iter()
+        .map(|name| write(&dir, name, &table("Probe", &format!("{VALUES}| 1 | 1 |"))))
+        .collect();
+    files.sort();
+    (dir, files)
+}
+
+fn files_run(events: &[Value]) -> Vec<String> {
+    of_type(events, "file_started")
+        .iter()
+        .map(|file| file["file"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn the_files_of_a_directory_run_by_name() {
+    let (dir, files) = five_pages();
+    let (events, code) = run(
+        &format!("{} %p", probe()),
+        &["-r", &dir.display().to_string()],
+    );
+    assert_eq!(0, code);
+    assert_eq!(files, files_run(&events));
+    assert_eq!(None, events[0].get("shard"));
+}
+
+#[test]
+fn the_shards_together_run_every_file_once() {
+    let (dir, files) = five_pages();
+    let dir = dir.display().to_string();
+    let server = format!("{} %p", probe());
+
+    let (events, code) = run(&server, &["-r", &dir, "--shard", "1/2"]);
+    assert_eq!(0, code);
+    assert_eq!(
+        vec![files[0].clone(), files[2].clone(), files[4].clone()],
+        files_run(&events)
+    );
+    assert_eq!(
+        json!({"index": 1, "count": 2, "files": 3, "total_files": 5}),
+        events[0]["shard"]
+    );
+
+    let (events, code) = run(&server, &["-r", &dir, "--shard", "2/2"]);
+    assert_eq!(0, code);
+    assert_eq!(vec![files[1].clone(), files[3].clone()], files_run(&events));
+    assert_eq!(
+        json!({"index": 2, "count": 2, "files": 2, "total_files": 5}),
+        events[0]["shard"]
+    );
+}
+
+#[test]
+fn a_shard_with_no_file_passes() {
+    let (dir, _) = five_pages();
+    let (events, code) = run(
+        "exit 1",
+        &["-r", &dir.display().to_string(), "--shard", "6/6"],
+    );
+    assert_eq!(0, code);
+    assert_eq!(Vec::<String>::new(), files_run(&events));
+    assert_eq!(
+        json!({"index": 6, "count": 6, "files": 0, "total_files": 5}),
+        events[0]["shard"]
+    );
+    assert_eq!("passed", *run_status(&events));
+}
+
+#[test]
+fn the_lines_selected_in_a_file_run_in_the_same_shard() {
+    let dir = workspace();
+    let rows = format!("{VALUES}| 1 | 1 |\n| 2 | 2 |");
+    let a = write(&dir, "a.md", &table("Probe", &rows));
+    let b = write(&dir, "b.md", &table("Probe", &rows));
+    let server = format!("{} %p", probe());
+    let paths = [format!("{a}:5"), b.clone(), format!("{a}:6")];
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+
+    let (events, _) = run(&server, &[&paths[..], &["--shard", "1/2"]].concat());
+    assert_eq!(vec![a.clone(), a.clone()], files_run(&events));
+    let (events, _) = run(&server, &[&paths[..], &["--shard", "2/2"]].concat());
+    assert_eq!(vec![b], files_run(&events));
+}
+
+#[test]
+fn a_path_that_can_not_be_read_fails_every_shard() {
+    let (dir, _) = five_pages();
+    let dir = dir.display().to_string();
+    for shard in ["1/2", "2/2"] {
+        let (events, code) = run(
+            &format!("{} %p", probe()),
+            &["-r", &dir, "missing.md", "--shard", shard],
+        );
+        assert_eq!(1, code);
+        assert_eq!("file_error", of_type(&events, "run_error")[0]["kind"]);
+    }
+}
+
+#[test]
+fn an_invalid_shard_is_a_usage_error() {
+    for shard in ["0/2", "3/2", "2"] {
+        let output = temoc("exit 1", &["a.md", "--shard", shard])
+            .output()
+            .unwrap();
+        assert_eq!(Some(2), output.status.code());
+        assert!(output.stdout.is_empty());
+    }
+}
+
+#[test]
+fn text_output_starts_with_the_shard() {
+    let (dir, files) = five_pages();
+    let output = Command::new(TEMOC)
+        .args(["-x", &format!("{} %p", probe()), "-p", "1", "-r"])
+        .args([&dir.display().to_string(), "--shard", "2/2"])
+        .output()
+        .unwrap();
+    assert_eq!(Some(0), output.status.code());
+    assert_eq!(
+        format!(
+            "Shard 2/2: 2 of 5 files\nTesting file {}...OK\nTesting file {}...OK\n",
+            files[1], files[3]
+        ),
+        String::from_utf8(output.stdout).unwrap()
+    );
+}

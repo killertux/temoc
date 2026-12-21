@@ -2,6 +2,7 @@
 //! The format is documented in `readme.md`.
 
 use crate::cancel::ServerControl;
+use crate::pages::Share;
 use serde::Serialize;
 use slim_protocol::{ExceptionMessage, InstructionResultValue};
 use std::io::Write;
@@ -223,6 +224,9 @@ pub enum Event {
     RunStarted {
         schema: u32,
         temoc_version: &'static str,
+        /// The part of the files that this run is, with `--shard`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        shard: Option<Share>,
     },
     FileStarted {
         file: String,

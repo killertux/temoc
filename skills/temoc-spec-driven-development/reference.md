@@ -188,6 +188,7 @@ temoc -c Config.toml specs/late-fees.md:9 # the table whose directive is on line
 temoc -c Config.toml specs/late-fees.md:13 # only the row on line 13
 temoc -c Config.toml -f 'LateFee'         # tables whose fixture class matches a regex
 temoc -c Config.toml --server machines    # only the tables of one named server
+temoc -c Config.toml --shard 2/4          # the second of four parts of the files
 temoc -c Config.toml -s                   # also list snoozed failures
 temoc -c Config.toml -o                   # show the fixture server's stdout/stderr
 temoc -c Config.toml --output jsonl       # one JSON event per line

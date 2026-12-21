@@ -1,14 +1,13 @@
 //! The `--output jsonl` run. `readme.md` documents what it prints.
 
-use crate::app::{get_list_of_files, has_extension, split_selector};
 use crate::cancel::{cancel_on_signals, ServerControl};
 use crate::events::{Counts, Event, EventSink, RunErrorKind, Status, SCHEMA_VERSION};
+use crate::pages::{find_pages, Entry, Shard};
 use crate::processor::stream::{file_started, FileRunner, Halt};
 use crate::processor::{load_file_plan, slim_plan::FilePlan, Filter};
 use crate::server_pool::ServerPool;
 use crate::servers::Servers;
 use anyhow::Result;
-use std::fs::metadata;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -22,16 +21,29 @@ pub struct JsonlOptions {
 }
 
 /// Runs everything and returns the exit code.
-pub fn run(options: Result<JsonlOptions>) -> i32 {
+pub fn run(shard: Option<Shard>, options: Result<JsonlOptions>) -> i32 {
     let started = Instant::now();
     let control = Arc::new(ServerControl::default());
     let events = Arc::new(EventSink::new(
         Box::new(std::io::stdout()),
         Arc::clone(&control),
     ));
+    // The pages are found first, so that the run starts by saying how many
+    // of them its shard has.
+    let mut share = shard.map(Shard::share);
+    let options = options.map(|options| {
+        let mut entries = find_pages(&options.paths, options.recursive, &options.extension);
+        if let Some(shard) = shard {
+            let (kept, known) = shard.select(entries);
+            entries = kept;
+            share = Some(known);
+        }
+        (options, entries)
+    });
     events.emit(&Event::RunStarted {
         schema: SCHEMA_VERSION,
         temoc_version: env!("CARGO_PKG_VERSION"),
+        shard: share,
     });
 
     let mut status = Status::Passed;
@@ -50,9 +62,9 @@ pub fn run(options: Result<JsonlOptions>) -> i32 {
             });
             status = Status::Error;
         }
-        Ok(options) => {
+        Ok((options, entries)) => {
             let mut run = JsonlRun::new(options, &events, &control);
-            run.process_all();
+            run.process_all(entries);
             status = status.worst(run.status);
             counts = run.counts;
         }
@@ -98,43 +110,22 @@ impl<'a> JsonlRun<'a> {
         }
     }
 
-    fn process_all(&mut self) {
-        for path in self.options.paths.clone() {
-            self.process_path(&path);
+    fn process_all(&mut self, entries: Vec<Entry>) {
+        for entry in entries {
+            if self.stopped || self.control.is_cancelled() {
+                break;
+            }
+            match entry {
+                Entry::Page { path, line } => {
+                    self.process_file(&path, &path.display().to_string(), line);
+                }
+                Entry::Unreadable { file, message } => {
+                    self.run_error(RunErrorKind::FileError, message, Some(file));
+                }
+                Entry::NoMatch { file, line } => self.no_match(file, Some(line)),
+            }
         }
         self.pool.finish();
-    }
-
-    fn process_path(&mut self, path: &Path) {
-        if self.stopped || self.control.is_cancelled() {
-            return;
-        }
-        let (path, line) = split_selector(path);
-        let file = path.display().to_string();
-        let metadata = match metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(error) => {
-                return self.run_error(
-                    RunErrorKind::FileError,
-                    format!("{file}: {error}"),
-                    Some(file),
-                );
-            }
-        };
-        if metadata.is_dir() && self.options.recursive {
-            match get_list_of_files(&path) {
-                Ok(paths) => paths.iter().for_each(|path| self.process_path(path)),
-                Err(error) => self.run_error(
-                    RunErrorKind::FileError,
-                    format!("{file}: {error:#}"),
-                    Some(file),
-                ),
-            }
-        } else if metadata.is_file() && has_extension(&path, &self.options.extension) {
-            self.process_file(&path, &file, line);
-        } else if line.is_some() {
-            self.no_match(file, line);
-        }
     }
 
     fn process_file(&mut self, path: &Path, file: &str, line: Option<usize>) {

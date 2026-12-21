@@ -1,5 +1,20 @@
 # Changelog
 
+## temoc 0.13.0
+
+A run can now be split into shards.
+
+- `--shard INDEX/COUNT` runs one part of the files, as in `--shard 2/4`. A
+  file is whole in one shard. The files are sorted by path and dealt in turn.
+- Text output of a shard starts with `Shard 2/4: 12 of 47 files`. JSONL
+  output has a `shard` field on `run_started`, with `index`, `count`, `files`
+  and `total_files`. The schema is still 1.
+- The files of a directory now run by name. They used to run in the order
+  the system listed them, which changes from one machine to the other.
+- The files are found before any of them runs. In text output, a path that
+  can't be read now stops the run before the first file, and the message
+  names the path.
+
 ## temoc 0.12.0
 
 One run can now check a tree of pages against several fixture servers.
